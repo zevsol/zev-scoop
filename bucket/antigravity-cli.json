@@ -1,21 +1,24 @@
 {
     "$schema": "https://raw.githubusercontent.com/ScoopInstaller/Scoop/master/schema.json",
-    "version": "1.5.18",
+    "version": "1.5.20",
     "description": "Official Google Antigravity terminal agent client",
     "homepage": "https://antigravity.google/product/antigravity-cli",
     "license": "Proprietary",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.18/agy_cli_windows_x64.zip",
-            "hash": "3f705965ba256add649a68be8834f73185034bdf206a457255b8a3d3c0497cac"
+            "url": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.20/agy_cli_windows_x64.zip",
+            "hash": "a5980b15ee373157734f78b897a37e27e3868af4341a3ef97f247ec6185c9d5f"
         },
         "arm64": {
-            "url": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.18/agy_cli_windows_arm64.zip",
-            "hash": "565bd407954416c116be78f057696640bd15485f70e3d95e8ea0d21d6935b9f5"
+            "url": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.20/agy_cli_windows_arm64.zip",
+            "hash": "d6fb805e5c500588194a5d1a67cada866752168c55ad30eb921ec0362102cae8"
         }
     },
     "bin": [
-        ["agy.cmd", "agy"]
+        [
+            "agy.cmd",
+            "agy"
+        ]
     ],
     "pre_install": [
         "$wrapper = \"@echo off`r`nsetlocal`r`nset `\"AGY_CLI_DISABLE_AUTO_UPDATE=true`\"`r`n`\"%~dp0agy.exe`\" %*`r`nexit /b %ERRORLEVEL%`r`n\"",
