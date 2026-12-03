@@ -1,17 +1,17 @@
 {
     "$schema": "https://raw.githubusercontent.com/ScoopInstaller/Scoop/master/schema.json",
-    "version": "1.5.21",
+    "version": "1.5.22",
     "description": "Official Google Antigravity terminal agent client",
     "homepage": "https://antigravity.google/product/antigravity-cli",
     "license": "Proprietary",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.21/agy_cli_windows_x64.zip",
-            "hash": "02623086aac6cfd77df9e8e1570ce703cc55508e3210b2111a415c1bb22bb3a0"
+            "url": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.22/agy_cli_windows_x64.zip",
+            "hash": "0cf0b4e1fe23341d55aee23cd8df46120b88c37dc7cef340e7debfe3764262af"
         },
         "arm64": {
-            "url": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.21/agy_cli_windows_arm64.zip",
-            "hash": "c4e073a62474d7cfc7ef54753f6bff639a03cd0d0941f6a55c39a4ec52e8b727"
+            "url": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.22/agy_cli_windows_arm64.zip",
+            "hash": "c279c920d7b479db400748850d4f6f34c5503c63038f976ba4062d77e5fce388"
         }
     },
     "bin": [
