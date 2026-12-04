@@ -1,13 +1,13 @@
 {
     "$schema": "https://raw.githubusercontent.com/ScoopInstaller/Scoop/master/schema.json",
-    "version": "1.1.99",
+    "version": "1.1.105",
     "description": "Official native terminal coding agent from Qoder",
     "homepage": "https://qoder.com/",
     "license": "Proprietary",
     "architecture": {
         "64bit": {
-            "url": "https://qoder-ide.oss-accelerate.aliyuncs.com/qodercli/releases/1.1.99/qodercli-windows-x64.zip",
-            "hash": "665f52bf3ae96eb5eb74740bd20b24d820e5d5a3140a77abf43f6ffb15cb97ae"
+            "url": "https://qoder-ide.oss-accelerate.aliyuncs.com/qodercli/releases/1.1.105/qodercli-windows-x64.zip",
+            "hash": "01a0924321c57557edbbc36db57b79b7deae27481e52d486441b1d71d6ea84bb"
         }
     },
     "bin": [
