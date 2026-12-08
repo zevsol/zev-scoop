@@ -2,6 +2,7 @@ import importlib.util
 import json
 import tempfile
 import unittest
+import urllib.error
 import zipfile
 from unittest import mock
 from pathlib import Path
@@ -25,6 +26,9 @@ IDE_SPEC.loader.exec_module(ide_updater)
 RENDER_SPEC = importlib.util.spec_from_file_location("render_update_pr", ROOT / "scripts" / "render-update-pr.py")
 pr_renderer = importlib.util.module_from_spec(RENDER_SPEC)
 RENDER_SPEC.loader.exec_module(pr_renderer)
+NOTES_SPEC = importlib.util.spec_from_file_location("fetch_release_notes", ROOT / "scripts" / "fetch-release-notes.py")
+notes_fetcher = importlib.util.module_from_spec(NOTES_SPEC)
+NOTES_SPEC.loader.exec_module(notes_fetcher)
 
 
 class ManifestTests(unittest.TestCase):
@@ -189,6 +193,191 @@ class UpdaterTests(unittest.TestCase):
             self.assertIn("setlocal", "\n".join(data["pre_install"]))
 
 
+class FetchReleaseNotesTests(unittest.TestCase):
+    def test_antigravity_cli_multi_version_range_filters_drafts_and_sorts_desc(self):
+        releases = [
+            {
+                "tag_name": "1.5.21",
+                "draft": False,
+                "prerelease": False,
+                "published_at": "2026-12-01T00:00:00Z",
+                "html_url": "https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.21",
+                "body": "- Old version item",
+            },
+            {
+                "tag_name": "1.5.23",
+                "draft": False,
+                "prerelease": False,
+                "published_at": "2026-12-03T10:00:00Z",
+                "html_url": "https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.23",
+                "body": "- Middle release fix\n  wrapped line",
+            },
+            {
+                "tag_name": "1.5.24",
+                "draft": False,
+                "prerelease": True,
+                "published_at": "2026-12-04T00:00:00Z",
+                "html_url": "https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.24",
+                "body": "- Prerelease should be skipped",
+            },
+            {
+                "tag_name": "1.5.25",
+                "draft": False,
+                "prerelease": False,
+                "published_at": "2026-12-05T12:00:00Z",
+                "html_url": "https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.25",
+                "body": "### Highlights\n- Added Kitty passthrough\n* Fixed `agy` permissions",
+            },
+            {
+                "tag_name": "1.5.26",
+                "draft": True,
+                "prerelease": False,
+                "published_at": "2026-12-06T00:00:00Z",
+                "html_url": "https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.26",
+                "body": "- Draft should be skipped",
+            },
+        ]
+        entries = notes_fetcher.parse_antigravity_cli_releases(releases, "1.5.21", "1.5.25")
+        self.assertEqual(["1.5.25", "1.5.23"], [entry["version"] for entry in entries])
+        self.assertEqual("2026-12-05", entries[0]["date"])
+        self.assertEqual("Highlights", entries[0]["sections"][0]["title"])
+        self.assertEqual(
+            ["Added Kitty passthrough", "Fixed `agy` permissions"],
+            entries[0]["sections"][0]["items"],
+        )
+        self.assertEqual(["Middle release fix wrapped line"], entries[1]["sections"][0]["items"])
+
+    def test_antigravity_ide_parses_only_rel_ide_and_converts_inline_markdown(self):
+        html_fixture = """
+        <article class="rn-row release-entry" id="rel-hub-2.10.0">
+          <time class="rn-date-text">August 24, 2026</time>
+          <div class="rn-card">
+            <h3 class="rn-headline">Hub Headline Should Be Ignored</h3>
+            <div class="rn-summary"><p>Wrong product</p></div>
+          </div>
+        </article>
+        <article class="rn-row release-entry" id="rel-ide-2.10.0">
+          <time class="rn-date-text">December 4, 2026</time>
+          <div class="rn-card">
+            <h3 class="rn-headline">Download Logs &amp; Chat Fixes</h3>
+            <div class="rn-summary"><p>Adds <strong>Logs</strong> and <code>Ctrl+Enter</code>.</p></div>
+            <div class="rn-categories">
+              <details class="rn-accordion" data-item-title="Improvements">
+                <summary class="rn-accordion-summary"><span class="rn-cat-title">Improvements<span class="rn-count">(1)</span></span></summary>
+                <ul class="rn-list"><li class="rn-item">Added <code>Ctrl+Enter</code> send option.</li></ul>
+              </details>
+              <details class="rn-accordion" data-item-title="Bug Fixes">
+                <summary class="rn-accordion-summary"><span class="rn-cat-title">Bug Fixes<span class="rn-count">(1)</span></span></summary>
+                <ul class="rn-list"><li class="rn-item">Fixed inline diff rendering.</li></ul>
+              </details>
+            </div>
+          </div>
+        </article>
+        <article class="rn-row release-entry" id="rel-ide-2.9.0">
+          <time class="rn-date-text">November 1, 2026</time>
+          <div class="rn-card"><h3 class="rn-headline">Older IDE</h3></div>
+        </article>
+        """
+        entries = notes_fetcher.parse_antigravity_ide_html(html_fixture, "2.9.0", "2.10.0")
+        self.assertEqual(1, len(entries))
+        entry = entries[0]
+        self.assertEqual("2.10.0", entry["version"])
+        self.assertEqual("December 4, 2026", entry["date"])
+        self.assertEqual("https://antigravity.google/docs/changelog/#rel-ide-2.10.0", entry["url"])
+        self.assertEqual("Download Logs & Chat Fixes", entry["headline"])
+        self.assertEqual("Adds **Logs** and `Ctrl+Enter`.", entry["summary"])
+        self.assertEqual(
+            [
+                {"title": "Improvements", "items": ["Added `Ctrl+Enter` send option."]},
+                {"title": "Bug Fixes", "items": ["Fixed inline diff rendering."]},
+            ],
+            entry["sections"],
+        )
+
+    def test_qoder_cli_and_cn_parse_multi_version_range(self):
+        en_html = """
+        <main>
+          <a id="1.1.107" style="display:block"></a>
+          <div class="update">
+            <div data-component-part="update-label">December 7, 2026</div>
+            <div data-component-part="update-content">
+              <h3>More Stable Sessions</h3>
+              <ul><li>Auto-continue on output limit</li><li>Fixed <code>json</code> frame output</li></ul>
+            </div>
+          </div>
+          <a id="1.1.106" style="display:block"></a>
+          <div class="update">
+            <div data-component-part="update-label">December 4, 2026</div>
+            <div data-component-part="update-content">
+              <h3>Context Limits</h3>
+              <ul><li>Added <code>AGENTS.md</code> size limits</li></ul>
+            </div>
+          </div>
+          <a id="1.1.105" style="display:block"></a>
+          <div class="update"><div data-component-part="update-label">December 3, 2026</div></div>
+        </main>
+        """
+        en_entries = notes_fetcher.parse_qoder_cli_html(
+            en_html, "1.1.105", "1.1.107", "https://changelog.qoder.com/cli"
+        )
+        self.assertEqual(["1.1.107", "1.1.106"], [e["version"] for e in en_entries])
+        self.assertEqual("More Stable Sessions", en_entries[0]["headline"])
+        self.assertEqual(
+            ["Auto-continue on output limit", "Fixed `json` frame output"],
+            en_entries[0]["sections"][0]["items"],
+        )
+
+        cn_html = """
+        <main>
+          <a id="1.1.107" style="display:block"></a>
+          <div class="update">
+            <div data-component-part="update-label">2026年12月7日</div>
+            <div data-component-part="update-content">
+              <h3>会话更稳定，长任务输出更顺畅</h3>
+              <ul><li>模型输出达到长度限制时自动续写</li></ul>
+            </div>
+          </div>
+          <a id="1.1.106" style="display:block"></a>
+          <div class="update">
+            <div data-component-part="update-label">2026年12月4日</div>
+            <div data-component-part="update-content">
+              <h3>上下文加载限制与稳定性修复</h3>
+              <ul><li>修复会话中频繁执行 Bash 命令的内存泄漏问题</li></ul>
+            </div>
+          </div>
+        </main>
+        """
+        cn_entries = notes_fetcher.parse_qoder_cli_html(
+            cn_html, "1.1.105", "1.1.107", "https://changelog.qoder.cn/cli"
+        )
+        self.assertEqual(["1.1.107", "1.1.106"], [e["version"] for e in cn_entries])
+        self.assertEqual("2026年12月7日", cn_entries[0]["date"])
+        self.assertEqual("会话更稳定，长任务输出更顺畅", cn_entries[0]["headline"])
+
+    def test_best_effort_failure_returns_empty_entries_and_warning(self):
+        with mock.patch.object(
+            notes_fetcher.urllib.request,
+            "urlopen",
+            side_effect=urllib.error.URLError("network down"),
+        ):
+            result = notes_fetcher.fetch_release_notes("qoder-cli", "1.1.99", "1.1.107")
+        self.assertEqual([], result["entries"])
+        self.assertIn("network down", result["warning"])
+        self.assertEqual("https://changelog.qoder.com/cli", result["source_url"])
+
+    def test_cap_sections_truncates_excessive_items(self):
+        raw_sections = [
+            {"title": "Changes", "items": [f"Item {i}" for i in range(15)]},
+            {"title": "Fixes", "items": ["Fix 1", "Fix 2"]},
+        ]
+        capped, truncated = notes_fetcher.cap_sections(
+            raw_sections, max_items_per_section=5, max_total_items=6, max_chars=2000
+        )
+        self.assertTrue(truncated)
+        self.assertEqual(5, len(capped[0]["items"]))
+        self.assertEqual(1, len(capped[1]["items"]))
+
+
 class RenderUpdatePrTests(unittest.TestCase):
     def _sample_manifest(self, version: str) -> dict:
         return {
@@ -205,32 +394,52 @@ class RenderUpdatePrTests(unittest.TestCase):
             },
         }
 
-    def test_initial_pr_body_includes_versions_sources_and_history(self):
+    def _sample_notes(self, package: str, version: str, item: str) -> dict:
+        return {
+            "package": package,
+            "source_url": f"https://example.invalid/{package}/changelog",
+            "entries": [
+                {
+                    "version": version,
+                    "date": "2026-12-08",
+                    "url": f"https://example.invalid/{package}/changelog#{version}",
+                    "headline": f"Release {version}",
+                    "summary": "",
+                    "sections": [{"title": "Improvements", "items": [item]}],
+                    "truncated": False,
+                }
+            ],
+            "warning": None,
+        }
+
+    def test_initial_pr_body_includes_expanded_details_and_notes(self):
+        notes = self._sample_notes("antigravity-cli", "1.5.25", "Added Kitty graphics passthrough")
         body = pr_renderer.render_pr_body(
             package="antigravity-cli",
             manifest=self._sample_manifest("1.5.25"),
             main_version="1.5.21",
             previous_pr_version="1.5.21",
             timestamp_utc="2026-12-08T04:00:00Z",
+            release_notes=notes,
         )
         self.assertIn("## antigravity-cli update", body)
-        self.assertIn("`1.5.21`", body)
-        self.assertIn("`1.5.25`", body)
         self.assertIn("https://example.invalid/pkg-1.5.25-x64.zip", body)
-        self.assertIn("`" + ("a" * 64) + "`", body)
-        self.assertIn("`" + ("b" * 64) + "`", body)
-        self.assertIn(pr_renderer.HISTORY_START, body)
-        self.assertIn(pr_renderer.HISTORY_END, body)
-        self.assertIn("- `1.5.21` → `1.5.25` (2026-12-08T04:00:00Z)", body)
+        self.assertIn("<details open>", body)
+        self.assertIn("<summary><code>1.5.21</code> → <code>1.5.25</code> (2026-12-08T04:00:00Z)</summary>", body)
+        self.assertIn("#### `1.5.25` (2026-12-08) · [Changelog](https://example.invalid/antigravity-cli/changelog#1.5.25)", body)
+        self.assertIn("- Added Kitty graphics passthrough", body)
 
-    def test_incremental_pr_body_preserves_prior_history_and_appends_new(self):
+    def test_incremental_pr_body_prepends_new_and_collapses_previous_details(self):
+        first_notes = self._sample_notes("qoder-cli", "1.1.107", "First release note")
         first_body = pr_renderer.render_pr_body(
             package="qoder-cli",
             manifest=self._sample_manifest("1.1.107"),
             main_version="1.1.99",
             previous_pr_version="1.1.99",
             timestamp_utc="2026-12-08T04:00:00Z",
+            release_notes=first_notes,
         )
+        second_notes = self._sample_notes("qoder-cli", "1.1.108", "Second release note")
         second_body = pr_renderer.render_pr_body(
             package="qoder-cli",
             manifest=self._sample_manifest("1.1.108"),
@@ -238,15 +447,34 @@ class RenderUpdatePrTests(unittest.TestCase):
             previous_pr_version="1.1.107",
             existing_body=first_body,
             timestamp_utc="2026-12-09T03:23:00Z",
+            release_notes=second_notes,
         )
-        self.assertIn("- `1.1.99` → `1.1.107` (2026-12-08T04:00:00Z)", second_body)
-        self.assertIn("- `1.1.107` → `1.1.108` (2026-12-09T03:23:00Z)", second_body)
-        self.assertIn("real upgrade from `1.1.99` passed", second_body)
-        self.assertNotIn("https://example.invalid/pkg-1.1.107-x64.zip", second_body)
-        self.assertIn("https://example.invalid/pkg-1.1.108-x64.zip", second_body)
+        self.assertEqual(1, second_body.count("<details open>"))
+        self.assertEqual(1, second_body.count("<details>"))
+        self.assertIn("- Second release note", second_body)
+        self.assertIn("- First release note", second_body)
+        self.assertLess(second_body.index("1.1.107</code> → <code>1.1.108"), second_body.index("1.1.99</code> → <code>1.1.107"))
 
-    def test_missing_history_markers_handled_gracefully(self):
-        body = pr_renderer.render_pr_body(
+    def test_legacy_history_and_missing_markers_handled_gracefully(self):
+        legacy_body = "\n".join(
+            [
+                "<!-- iteration-history-start -->",
+                "- `1.1.99` → `1.1.107` (2026-12-08T04:00:00Z)",
+                "<!-- iteration-history-end -->",
+            ]
+        )
+        updated = pr_renderer.render_pr_body(
+            package="qoder-cn-cli",
+            manifest=self._sample_manifest("1.1.108"),
+            main_version="1.1.99",
+            previous_pr_version="1.1.107",
+            existing_body=legacy_body,
+            timestamp_utc="2026-12-09T03:41:00Z",
+        )
+        self.assertIn("<details open>", updated)
+        self.assertIn("- `1.1.99` → `1.1.107` (2026-12-08T04:00:00Z)", updated)
+
+        no_markers = pr_renderer.render_pr_body(
             package="qoder-cn-cli",
             manifest=self._sample_manifest("1.1.108"),
             main_version="1.1.99",
@@ -254,24 +482,37 @@ class RenderUpdatePrTests(unittest.TestCase):
             existing_body="Legacy PR body without markers",
             timestamp_utc="2026-12-09T03:41:00Z",
         )
-        self.assertEqual(
-            ["- `1.1.107` → `1.1.108` (2026-12-09T03:41:00Z)"],
-            pr_renderer.extract_history(body),
-        )
+        self.assertNotIn("Legacy PR body without markers", no_markers)
+        self.assertIn("<code>1.1.107</code>", no_markers)
 
-    def test_iteration_comment_mentions_owner_and_hashes(self):
+    def test_empty_release_notes_renders_best_effort_fallback(self):
+        body = pr_renderer.render_pr_body(
+            package="qoder-cli",
+            manifest=self._sample_manifest("1.1.108"),
+            main_version="1.1.99",
+            previous_pr_version="1.1.107",
+            timestamp_utc="2026-12-09T03:23:00Z",
+            release_notes={"source_url": "https://changelog.qoder.com/cli", "entries": []},
+        )
+        self.assertIn("Official release notes for `1.1.108` were not available at update time", body)
+        self.assertIn("https://changelog.qoder.com/cli", body)
+
+    def test_iteration_comment_mentions_owner_and_inlines_release_notes(self):
+        notes = self._sample_notes("antigravity-ide", "2.11.0", "Improved terminal tabs")
         comment = pr_renderer.render_iteration_comment(
             package="antigravity-ide",
             manifest=self._sample_manifest("2.11.0"),
             main_version="2.9.0",
             previous_pr_version="2.10.0",
             owner="zevsol",
+            release_notes=notes,
         )
         self.assertTrue(comment.startswith("@zevsol "))
         self.assertIn("`2.10.0` → `2.11.0`", comment)
         self.assertIn("base `main`: `2.9.0`", comment)
-        self.assertIn("`" + ("a" * 64) + "`", comment)
-        self.assertIn("`" + ("b" * 64) + "`", comment)
+        self.assertIn("### Release Notes", comment)
+        self.assertIn("- Improved terminal tabs", comment)
+        self.assertNotIn("<details", comment)
 
 
 if __name__ == "__main__":
