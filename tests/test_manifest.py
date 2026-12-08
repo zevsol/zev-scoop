@@ -22,6 +22,9 @@ AGY_SPEC.loader.exec_module(agy_updater)
 IDE_SPEC = importlib.util.spec_from_file_location("update_antigravity_ide", ROOT / "scripts" / "update-antigravity-ide.py")
 ide_updater = importlib.util.module_from_spec(IDE_SPEC)
 IDE_SPEC.loader.exec_module(ide_updater)
+RENDER_SPEC = importlib.util.spec_from_file_location("render_update_pr", ROOT / "scripts" / "render-update-pr.py")
+pr_renderer = importlib.util.module_from_spec(RENDER_SPEC)
+RENDER_SPEC.loader.exec_module(pr_renderer)
 
 
 class ManifestTests(unittest.TestCase):
@@ -184,6 +187,91 @@ class UpdaterTests(unittest.TestCase):
         for pkg in ("antigravity-cli.json", "qoder-cn-cli.json"):
             data = json.loads((ROOT / "bucket" / pkg).read_text(encoding="utf-8"))
             self.assertIn("setlocal", "\n".join(data["pre_install"]))
+
+
+class RenderUpdatePrTests(unittest.TestCase):
+    def _sample_manifest(self, version: str) -> dict:
+        return {
+            "version": version,
+            "architecture": {
+                "64bit": {
+                    "url": f"https://example.invalid/pkg-{version}-x64.zip",
+                    "hash": "a" * 64,
+                },
+                "arm64": {
+                    "url": f"https://example.invalid/pkg-{version}-arm64.zip",
+                    "hash": "b" * 64,
+                },
+            },
+        }
+
+    def test_initial_pr_body_includes_versions_sources_and_history(self):
+        body = pr_renderer.render_pr_body(
+            package="antigravity-cli",
+            manifest=self._sample_manifest("1.5.25"),
+            main_version="1.5.21",
+            previous_pr_version="1.5.21",
+            timestamp_utc="2026-12-08T04:00:00Z",
+        )
+        self.assertIn("## antigravity-cli update", body)
+        self.assertIn("`1.5.21`", body)
+        self.assertIn("`1.5.25`", body)
+        self.assertIn("https://example.invalid/pkg-1.5.25-x64.zip", body)
+        self.assertIn("`" + ("a" * 64) + "`", body)
+        self.assertIn("`" + ("b" * 64) + "`", body)
+        self.assertIn(pr_renderer.HISTORY_START, body)
+        self.assertIn(pr_renderer.HISTORY_END, body)
+        self.assertIn("- `1.5.21` → `1.5.25` (2026-12-08T04:00:00Z)", body)
+
+    def test_incremental_pr_body_preserves_prior_history_and_appends_new(self):
+        first_body = pr_renderer.render_pr_body(
+            package="qoder-cli",
+            manifest=self._sample_manifest("1.1.107"),
+            main_version="1.1.99",
+            previous_pr_version="1.1.99",
+            timestamp_utc="2026-12-08T04:00:00Z",
+        )
+        second_body = pr_renderer.render_pr_body(
+            package="qoder-cli",
+            manifest=self._sample_manifest("1.1.108"),
+            main_version="1.1.99",
+            previous_pr_version="1.1.107",
+            existing_body=first_body,
+            timestamp_utc="2026-12-09T03:23:00Z",
+        )
+        self.assertIn("- `1.1.99` → `1.1.107` (2026-12-08T04:00:00Z)", second_body)
+        self.assertIn("- `1.1.107` → `1.1.108` (2026-12-09T03:23:00Z)", second_body)
+        self.assertIn("real upgrade from `1.1.99` passed", second_body)
+        self.assertNotIn("https://example.invalid/pkg-1.1.107-x64.zip", second_body)
+        self.assertIn("https://example.invalid/pkg-1.1.108-x64.zip", second_body)
+
+    def test_missing_history_markers_handled_gracefully(self):
+        body = pr_renderer.render_pr_body(
+            package="qoder-cn-cli",
+            manifest=self._sample_manifest("1.1.108"),
+            main_version="1.1.99",
+            previous_pr_version="1.1.107",
+            existing_body="Legacy PR body without markers",
+            timestamp_utc="2026-12-09T03:41:00Z",
+        )
+        self.assertEqual(
+            ["- `1.1.107` → `1.1.108` (2026-12-09T03:41:00Z)"],
+            pr_renderer.extract_history(body),
+        )
+
+    def test_iteration_comment_mentions_owner_and_hashes(self):
+        comment = pr_renderer.render_iteration_comment(
+            package="antigravity-ide",
+            manifest=self._sample_manifest("2.11.0"),
+            main_version="2.9.0",
+            previous_pr_version="2.10.0",
+            owner="zevsol",
+        )
+        self.assertTrue(comment.startswith("@zevsol "))
+        self.assertIn("`2.10.0` → `2.11.0`", comment)
+        self.assertIn("base `main`: `2.9.0`", comment)
+        self.assertIn("`" + ("a" * 64) + "`", comment)
+        self.assertIn("`" + ("b" * 64) + "`", comment)
 
 
 if __name__ == "__main__":
