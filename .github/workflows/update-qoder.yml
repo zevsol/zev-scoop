@@ -143,6 +143,7 @@ jobs:
       - name: Create or update review PR after verification
         if: steps.update.outputs.changed == 'true'
         env:
+          GITHUB_TOKEN: ${{ github.token }}
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
@@ -176,7 +177,8 @@ jobs:
               --owner $owner `
               --existing-body-file $existingBodyPath `
               --output-body $bodyPath `
-              --output-comment $commentPath
+              --output-comment $commentPath `
+              --fetch-notes
             if ($LASTEXITCODE -ne 0) { throw 'Failed to render PR body and comment.' }
 
             gh pr edit $existingPrNumber --title $title --body-file $bodyPath
@@ -216,7 +218,8 @@ jobs:
               --main-version $mainVer `
               --previous-pr-version $mainVer `
               --owner $owner `
-              --output-body $bodyPath
+              --output-body $bodyPath `
+              --fetch-notes
             if ($LASTEXITCODE -ne 0) { throw 'Failed to render PR body.' }
 
             $createdPrUrl = (& gh pr create --base $baseBranch --head $branch --title $title --body-file $bodyPath --reviewer $owner) -join ''
