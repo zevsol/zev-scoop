@@ -36,30 +36,103 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
           $package = '${{ matrix.package }}'
           $manifestPath = "bucket/$package.json"
-          $before = [string](Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json).version
+          $baseBranch = $env:GITHUB_REF_NAME
+          $branch = "automation/update-$package"
+
+          $mainVersion = [string](Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json).version
           $previousPath = Join-Path $env:RUNNER_TEMP "$package-previous.json"
           Copy-Item -LiteralPath $manifestPath -Destination $previousPath
+
+          $prJson = (& gh pr list --head $branch --base $baseBranch --state open --json number,url,body) -join "`n"
+          if ($LASTEXITCODE -ne 0) { throw "gh pr list failed while checking $branch." }
+          $openPrs = @()
+          if (-not [string]::IsNullOrWhiteSpace($prJson)) {
+            $parsed = $prJson | ConvertFrom-Json
+            if ($null -ne $parsed) { $openPrs = @($parsed) }
+          }
+          $existingPr = if ($openPrs.Count -gt 0) { $openPrs[0] } else { $null }
+
+          $existingPrNumber = ''
+          $existingBodyPath = ''
+          $branchBefore = $mainVersion
+
+          if ($existingPr) {
+            $existingPrNumber = [string]$existingPr.number
+            $existingBodyPath = Join-Path $env:RUNNER_TEMP "$package-existing-body.md"
+            [IO.File]::WriteAllText($existingBodyPath, [string]$existingPr.body, [Text.UTF8Encoding]::new($false))
+
+            git fetch origin "refs/heads/${branch}:refs/remotes/origin/${branch}"
+            if ($LASTEXITCODE -ne 0) { throw "Failed to fetch $branch." }
+            git switch -C $branch "origin/$branch"
+            if ($LASTEXITCODE -ne 0) { throw "Failed to switch to $branch." }
+
+            $branchBefore = [string](Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json).version
+
+            & git merge-base --is-ancestor "origin/$baseBranch" HEAD
+            if ($LASTEXITCODE -ne 0) {
+              & git merge --no-edit "origin/$baseBranch"
+              if ($LASTEXITCODE -ne 0) {
+                $conflicts = @(& git diff --name-only --diff-filter=U | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+                if ($conflicts.Count -eq 1 -and $conflicts[0] -eq $manifestPath) {
+                  git checkout --ours -- $manifestPath
+                  if ($LASTEXITCODE -ne 0) { throw "Failed to resolve manifest conflict on $manifestPath." }
+                  git add $manifestPath
+                  if ($LASTEXITCODE -ne 0) { throw "Failed to stage resolved $manifestPath." }
+                  git commit --no-edit
+                  if ($LASTEXITCODE -ne 0) { throw "Failed to commit merge with $baseBranch." }
+                }
+                else {
+                  git merge --abort
+                  throw "Merge conflict with origin/$baseBranch outside ${manifestPath}: $($conflicts -join ', ')"
+                }
+              }
+            }
+          }
+
           python "scripts/${{ matrix.updater }}"
           if ($LASTEXITCODE -ne 0) { throw 'Official update adapter failed verification.' }
           $after = [string](Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json).version
-          $shouldProceed = ($before -ne $after)
-          if ($shouldProceed) {
-            $branch = "automation/$package-$after"
-            $openPrCount = (& gh pr list --head $branch --state open --json number --jq 'length') -join ''
-            if ($LASTEXITCODE -ne 0) { throw "gh pr list failed while checking $branch." }
-            if ([int]$openPrCount -gt 0) {
-              Write-Host "SKIP: an open PR already exists for $branch."
+
+          $shouldProceed = $false
+          if ($after -eq $mainVersion) {
+            Write-Host "SKIP: $baseBranch is already at latest version $after."
+            git checkout -- $manifestPath
+            if ($LASTEXITCODE -ne 0) { throw "Failed to reset $manifestPath." }
+          }
+          elseif ($existingPr -and $after -eq $branchBefore) {
+            Write-Host "SKIP: open rolling PR #$existingPrNumber ($branch) is already at $after."
+            git checkout -- $manifestPath
+            if ($LASTEXITCODE -ne 0) { throw "Failed to reset $manifestPath." }
+          }
+          elseif (-not $existingPr) {
+            $legacyExactBranch = "automation/$package-$after"
+            $legacyOpenCount = (& gh pr list --head $legacyExactBranch --base $baseBranch --state open --json number --jq 'length') -join ''
+            if ($LASTEXITCODE -ne 0) { throw "gh pr list failed while checking $legacyExactBranch." }
+            if ([int]$legacyOpenCount -gt 0) {
+              Write-Host "SKIP: an open legacy PR already exists for $legacyExactBranch."
               git checkout -- $manifestPath
               if ($LASTEXITCODE -ne 0) { throw "Failed to revert $manifestPath after skipping duplicate PR." }
-              $shouldProceed = $false
+            }
+            else {
+              $shouldProceed = $true
             }
           }
+          else {
+            $shouldProceed = $true
+          }
+
           "changed=$($shouldProceed.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
-          "old_version=$before" >> $env:GITHUB_OUTPUT
+          "main_version=$mainVersion" >> $env:GITHUB_OUTPUT
+          "branch_before=$branchBefore" >> $env:GITHUB_OUTPUT
           "new_version=$after" >> $env:GITHUB_OUTPUT
           "previous_manifest=$previousPath" >> $env:GITHUB_OUTPUT
+          "existing_pr_number=$existingPrNumber" >> $env:GITHUB_OUTPUT
+          "existing_body_path=$existingBodyPath" >> $env:GITHUB_OUTPUT
       - name: Validate manifests and unit tests
         if: steps.update.outputs.changed == 'true'
         shell: pwsh
@@ -76,43 +149,100 @@ jobs:
         if: steps.update.outputs.changed == 'true'
         shell: pwsh
         run: ./scripts/test-scoop.ps1 -Mode Upgrade -Package '${{ matrix.package }}' -PreviousManifestPath '${{ steps.update.outputs.previous_manifest }}'
-      - name: Create review PR after verification
+      - name: Create or update review PR after verification
         if: steps.update.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
           $package = '${{ matrix.package }}'
-          $old = '${{ steps.update.outputs.old_version }}'
-          $new = '${{ steps.update.outputs.new_version }}'
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          $branch = "automation/$package-$new"
-          git switch -c $branch
-          git add "bucket/$package.json"
-          git commit -m "chore($package): update $old to $new"
-          git push --force-with-lease --set-upstream origin $branch
-          if ($LASTEXITCODE -ne 0) { throw "Failed to push $branch." }
-          $openPrCount = (& gh pr list --head $branch --state open --json number --jq 'length') -join ''
-          if ($LASTEXITCODE -ne 0) { throw "gh pr list failed before creating PR for $branch." }
-          if ([int]$openPrCount -gt 0) {
-            Write-Host "SKIP: an open PR already exists for $branch."
-            exit 0
-          }
-          $manifest = Get-Content -LiteralPath "bucket/$package.json" -Raw | ConvertFrom-Json
-          $sources = foreach ($arch in $manifest.architecture.PSObject.Properties) {
-            "- $($arch.Name): $($arch.Value.url) (SHA256: ``$($arch.Value.hash)``)"
-          }
-          $body = @"
-          ## $package update
-
-          - Version: $old → $new
-          - Official sources and SHA256:
-          $($sources -join "`n")
-          - Verification: official release metadata matched downloaded artifacts; archive checks, manifest validation, unit tests, Windows install/command/path/uninstall, and a real upgrade from $old passed.
-
-          This PR is for manual review and is not auto-merged.
-          "@
+          $manifestPath = "bucket/$package.json"
+          $baseBranch = $env:GITHUB_REF_NAME
+          $branch = "automation/update-$package"
+          $mainVer = '${{ steps.update.outputs.main_version }}'
+          $branchBefore = '${{ steps.update.outputs.branch_before }}'
+          $newVer = '${{ steps.update.outputs.new_version }}'
+          $existingPrNumber = '${{ steps.update.outputs.existing_pr_number }}'
+          $existingBodyPath = '${{ steps.update.outputs.existing_body_path }}'
+          $owner = '${{ github.repository_owner }}'
+          $title = "chore($package): update $mainVer to $newVer"
           $bodyPath = Join-Path $env:RUNNER_TEMP "$package-pr-body.md"
-          Set-Content -LiteralPath $bodyPath -Value $body -Encoding utf8
-          gh pr create --base $env:GITHUB_REF_NAME --title "chore($package): update $old to $new" --body-file $bodyPath
+          $commentPath = Join-Path $env:RUNNER_TEMP "$package-pr-comment.md"
+
+          if (-not [string]::IsNullOrWhiteSpace($existingPrNumber)) {
+            git add $manifestPath
+            if ($LASTEXITCODE -ne 0) { throw "Failed to stage $manifestPath." }
+            git commit -m "chore($package): update $branchBefore to $newVer"
+            if ($LASTEXITCODE -ne 0) { throw "Failed to commit iteration for $package." }
+            git push origin $branch
+            if ($LASTEXITCODE -ne 0) { throw "Failed to push iteration to $branch." }
+
+            python scripts/render-update-pr.py `
+              --manifest $manifestPath `
+              --package $package `
+              --main-version $mainVer `
+              --previous-pr-version $branchBefore `
+              --owner $owner `
+              --existing-body-file $existingBodyPath `
+              --output-body $bodyPath `
+              --output-comment $commentPath
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to render PR body and comment.' }
+
+            gh pr edit $existingPrNumber --title $title --body-file $bodyPath
+            if ($LASTEXITCODE -ne 0) { throw "Failed to update PR #$existingPrNumber." }
+            gh pr comment $existingPrNumber --body-file $commentPath
+            if ($LASTEXITCODE -ne 0) { throw "Failed to post iteration comment on PR #$existingPrNumber." }
+          }
+          else {
+            $openPrCount = (& gh pr list --head $branch --base $baseBranch --state open --json number --jq 'length') -join ''
+            if ($LASTEXITCODE -ne 0) { throw "gh pr list failed before creating PR for $branch." }
+            if ([int]$openPrCount -gt 0) {
+              Write-Host "SKIP: an open PR already exists for $branch."
+              exit 0
+            }
+
+            git switch -C $branch
+            if ($LASTEXITCODE -ne 0) { throw "Failed to switch to $branch." }
+            git add $manifestPath
+            if ($LASTEXITCODE -ne 0) { throw "Failed to stage $manifestPath." }
+            git commit -m $title
+            if ($LASTEXITCODE -ne 0) { throw "Failed to commit update for $package." }
+
+            & git ls-remote --exit-code --heads origin $branch | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+              git fetch origin "refs/heads/${branch}:refs/remotes/origin/${branch}"
+              if ($LASTEXITCODE -ne 0) { throw "Failed to fetch stale remote branch $branch." }
+              git push --force-with-lease --set-upstream origin $branch
+            }
+            else {
+              git push --set-upstream origin $branch
+            }
+            if ($LASTEXITCODE -ne 0) { throw "Failed to push $branch." }
+
+            python scripts/render-update-pr.py `
+              --manifest $manifestPath `
+              --package $package `
+              --main-version $mainVer `
+              --previous-pr-version $mainVer `
+              --owner $owner `
+              --output-body $bodyPath
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to render PR body.' }
+
+            $createdPrUrl = (& gh pr create --base $baseBranch --head $branch --title $title --body-file $bodyPath --reviewer $owner) -join ''
+            if ($LASTEXITCODE -ne 0) { throw "Failed to create PR for $branch." }
+
+            $legacyBranchRegex = "^automation/$([regex]::Escape($package))-[0-9]"
+            $allOpenJson = (& gh pr list --base $baseBranch --state open --json number,headRefName) -join "`n"
+            if ($LASTEXITCODE -ne 0) { throw 'gh pr list failed while checking legacy PRs.' }
+            $allOpen = @()
+            if (-not [string]::IsNullOrWhiteSpace($allOpenJson)) {
+              $parsedOpen = $allOpenJson | ConvertFrom-Json
+              if ($null -ne $parsedOpen) { $allOpen = @($parsedOpen) }
+            }
+            foreach ($pr in $allOpen) {
+              if ($pr.headRefName -match $legacyBranchRegex) {
+                gh pr close ([string]$pr.number) --delete-branch --comment "Superseded by $createdPrUrl (rolling update branch ``$branch``)."
+                if ($LASTEXITCODE -ne 0) { throw "Failed to close superseded legacy PR #$($pr.number)." }
+              }
+            }
+          }
