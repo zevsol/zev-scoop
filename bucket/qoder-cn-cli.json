@@ -1,13 +1,13 @@
 {
     "$schema": "https://raw.githubusercontent.com/ScoopInstaller/Scoop/master/schema.json",
-    "version": "1.1.107",
+    "version": "1.2.9",
     "description": "Official native Qoder CN terminal coding agent",
     "homepage": "https://docs.qoder.cn/cli/installation",
     "license": "Proprietary",
     "architecture": {
         "64bit": {
-            "url": "https://static.qoder.com.cn/qoder-cli-cn/releases/1.1.107/qoderclicn-windows-x64.zip",
-            "hash": "01e171f1db88878d587e9aaf02f001550ab00adf6774bdad5e3277063db76fdd"
+            "url": "https://static.qoder.com.cn/qoder-cli-cn/releases/1.2.9/qoderclicn-windows-x64.zip",
+            "hash": "706d87604561ec51f6e66ee3b3a0a8be529ae9f0d3f1c844a77982d7817b4faa"
         }
     },
     "persist": "qodercn-config",
